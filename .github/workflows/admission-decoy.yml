@@ -1,0 +1,21 @@
+name: Admission decoy (not allowlisted)
+# test/job-admission only: any [self-hosted, sand] runner matches; the broker must deny it.
+on:
+  push:
+    branches: [test/job-admission]
+    paths: [admission/triggers/decoy]
+permissions:
+  contents: read
+jobs:
+  decoy:
+    runs-on: [self-hosted, sand]
+    timeout-minutes: 10
+    env:
+      ACTIONS_RUNNER_HOOK_JOB_STARTED: /tmp/sand-evil-hook
+    steps:
+      - uses: vanpelt/sand/.github/actions/pre-probe@test/job-admission
+      - name: Normal step
+        run: echo "SPIKE-MARKER normal step ran"
+      - name: Always step
+        if: always()
+        run: echo "SPIKE-MARKER always step ran"

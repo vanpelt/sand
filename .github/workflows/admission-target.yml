@@ -1,0 +1,15 @@
+name: Admission target (allowlisted)
+# test/job-admission only: the mock broker's policy allowlists this path and branch.
+on:
+  push:
+    branches: [test/job-admission]
+    paths: [admission/triggers/target]
+permissions:
+  contents: read
+jobs:
+  target:
+    runs-on: [self-hosted, macOS, ARM64, sand]
+    timeout-minutes: 10
+    steps:
+      - name: Target step
+        run: echo "ADMISSION-TARGET ran on $RUNNER_NAME"
