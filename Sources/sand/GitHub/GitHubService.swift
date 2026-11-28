@@ -121,7 +121,10 @@ struct GitHubService: Sendable {
 
     private func sendRaw(path: String, method: String, token: String, body: Data? = nil) async throws -> (Data, Int) {
         let url = URL(string: path, relativeTo: baseURL)!
-        var request = URLRequest(url: url)
+        // GitHub marks API responses `Cache-Control: private, max-age=60`, and
+        // URLSession.shared honours it. Admission and demand checks poll state
+        // that changes within seconds, so never answer from a cache.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         request.httpMethod = method
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

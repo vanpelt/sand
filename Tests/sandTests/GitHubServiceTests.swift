@@ -41,6 +41,20 @@ final class GitHubServiceTests: XCTestCase {
     }
 
 
+    func testRequestsBypassTheHTTPCache() async throws {
+        // GitHub sends max-age=60; admission polling must never see a cached answer.
+        let session = MockSession()
+        session.responses["/repos/org/repo/installation"] = (Data("{\"id\":1}".utf8), 200)
+        session.responses["/app/installations/1/access_tokens"] = (Data("{\"token\":\"access\"}".utf8), 200)
+        session.responses["/repos/org/repo/actions/runners/registration-token"] = (Data("{\"token\":\"runner\"}".utf8), 200)
+        let service = GitHubService(auth: MockAuth(), session: session, organization: "org", repository: "repo")
+        _ = try await service.runnerRegistrationToken()
+        XCTAssertFalse(session.requests.isEmpty)
+        for request in session.requests {
+            XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalAndRemoteCacheData)
+        }
+    }
+
     func testRegistrationCredentialsIncludeInstallationToken() async throws {
         let session = MockSession()
         session.responses["/repos/org/repo/installation"] = (Data("{\"id\":1}".utf8), 200)
