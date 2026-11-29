@@ -169,9 +169,11 @@ final class VMNetworkSession: @unchecked Sendable {
             lock.withLock { self.proxy = proxy }
             let port = try await proxy.start(port: 0)
             logger.info("egress proxy for VM listening on 127.0.0.1:\(port)")
-            let tunnel = try ssh.startReverseTunnel(remotePort: NetworkPolicy.guestProxyPort, localPort: port)
-            lock.withLock { self.tunnel = tunnel }
-            try await waitForTunnel(ssh: ssh, tunnel: tunnel)
+            _ = try await ReverseTunnel.start(
+                ssh: ssh, remotePort: NetworkPolicy.guestProxyPort, localPort: port,
+                timeout: dependencies.tunnelReadyTimeout, logger: logger, label: "guest proxy tunnel",
+                onStart: { tunnel in lock.withLock { self.tunnel = tunnel } }
+            )
         }
         let listeners = try await checkHostListeners(vmIP: vmIP)
         guard policy.verify != .off else {
@@ -347,30 +349,6 @@ final class VMNetworkSession: @unchecked Sendable {
         return fields
     }
 
-    private func waitForTunnel(ssh: SSHClient, tunnel: ProcessHandle) async throws {
-        let deadline = Date().addingTimeInterval(dependencies.tunnelReadyTimeout)
-        let probe = "(exec 3<>/dev/tcp/127.0.0.1/\(NetworkPolicy.guestProxyPort)) 2>/dev/null && echo SAND_TUNNEL_OK || true"
-        while Date() < deadline {
-            if await tunnel.hasExited() {
-                let stderr: String
-                do {
-                    stderr = try await tunnel.waitAsync(terminateOnCancel: false).stderr
-                } catch let ProcessRunnerError.failed(_, _, message, _) {
-                    stderr = message
-                } catch {
-                    stderr = "\(error)"
-                }
-                throw NetworkEnforcementError.tunnelFailed("ssh -R exited: \(stderr.trimmingCharacters(in: .whitespacesAndNewlines)) (guest sshd must allow TCP forwarding)")
-            }
-            if let output = try? await ssh.exec(command: probe)?.stdout, output.contains("SAND_TUNNEL_OK") {
-                logger.info("guest proxy tunnel ready on guest 127.0.0.1:\(NetworkPolicy.guestProxyPort)")
-                return
-            }
-            try await Task.sleep(nanoseconds: 500_000_000)
-        }
-        throw NetworkEnforcementError.tunnelFailed("guest 127.0.0.1:\(NetworkPolicy.guestProxyPort) not reachable after \(Int(dependencies.tunnelReadyTimeout))s")
-    }
-
     private func makeVerifier(facts: HostFacts, hostServicePorts: [Int], gateway: String?, gatewayV6: String?) async -> GuestEgressVerifier {
         let github = (try? await dependencies.resolver.resolve("github.com")) ?? []
         let direct = github.first(where: \.isIPv4)?.description ?? "140.82.112.3"
@@ -399,5 +377,62 @@ final class VMNetworkSession: @unchecked Sendable {
             hostGateway: gateway,
             routed: routed
         )
+    }
+}
+
+/// Readiness of an `ssh -N -R` tunnel: the guest can open its loopback port.
+enum ReverseTunnel {
+    static let loginAttempts = 3
+
+    /// Starts `ssh -N -R` and waits until the guest port is open. Live runs
+    /// saw guest sshd intermittently reject the password on the tunnel session
+    /// while exec sessions to the same guest logged in, so a tunnel that exits
+    /// with "Permission denied" is started again, up to `loginAttempts` times.
+    /// `onStart` receives each handle so the caller can tear it down.
+    static func start(
+        ssh: SSHClient, remotePort: Int, localPort: UInt16, timeout: TimeInterval, logger: Logger, label: String,
+        retryDelay: TimeInterval = 2, onStart: (ProcessHandle) -> Void = { _ in }
+    ) async throws -> ProcessHandle {
+        var attempt = 1
+        while true {
+            let handle = try ssh.startReverseTunnel(remotePort: remotePort, localPort: localPort)
+            onStart(handle)
+            do {
+                try await waitUntilReady(ssh: ssh, tunnel: handle, guestPort: remotePort, timeout: timeout, logger: logger, label: label)
+                return handle
+            } catch let NetworkEnforcementError.tunnelFailed(detail) where isLoginRejected(detail) && attempt < loginAttempts {
+                logger.warning("\(label): guest sshd rejected the tunnel login (attempt \(attempt)/\(loginAttempts)); retrying")
+                attempt += 1
+                try await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000))
+            }
+        }
+    }
+
+    static func isLoginRejected(_ detail: String) -> Bool {
+        detail.hasPrefix("ssh -R exited:") && detail.contains("Permission denied")
+    }
+
+    static func waitUntilReady(ssh: SSHClient, tunnel: ProcessHandle, guestPort: Int, timeout: TimeInterval, logger: Logger, label: String) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        let probe = "(exec 3<>/dev/tcp/127.0.0.1/\(guestPort)) 2>/dev/null && echo SAND_TUNNEL_OK || true"
+        while Date() < deadline {
+            if await tunnel.hasExited() {
+                let stderr: String
+                do {
+                    stderr = try await tunnel.waitAsync(terminateOnCancel: false).stderr
+                } catch let ProcessRunnerError.failed(_, _, message, _) {
+                    stderr = message
+                } catch {
+                    stderr = "\(error)"
+                }
+                throw NetworkEnforcementError.tunnelFailed("ssh -R exited: \(stderr.trimmingCharacters(in: .whitespacesAndNewlines)) (guest sshd must allow TCP forwarding)")
+            }
+            if let output = try? await ssh.exec(command: probe)?.stdout, output.contains("SAND_TUNNEL_OK") {
+                logger.info("\(label) ready on guest 127.0.0.1:\(guestPort)")
+                return
+            }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw NetworkEnforcementError.tunnelFailed("guest 127.0.0.1:\(guestPort) not reachable after \(Int(timeout))s")
     }
 }
