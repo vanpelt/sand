@@ -718,11 +718,10 @@ struct Runner: Sendable {
         }
         do {
             let relayPort = try await relay.start()
-            let handle = try ssh.startReverseTunnel(remotePort: NetworkPolicy.guestAdmissionPort, localPort: relayPort)
-            tunnel = handle
-            try await ReverseTunnel.waitUntilReady(
-                ssh: ssh, tunnel: handle, guestPort: NetworkPolicy.guestAdmissionPort,
-                timeout: network.tunnelReadyTimeout, logger: logger, label: "admission relay tunnel"
+            tunnel = try await ReverseTunnel.start(
+                ssh: ssh, remotePort: NetworkPolicy.guestAdmissionPort, localPort: relayPort,
+                timeout: network.tunnelReadyTimeout, logger: logger, label: "admission relay tunnel",
+                onStart: { tunnel = $0 }
             )
             try await installRunnerTarball(ssh: ssh, authToken: nil)
         } catch {

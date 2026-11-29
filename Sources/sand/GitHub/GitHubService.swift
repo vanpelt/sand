@@ -183,20 +183,40 @@ struct GitHubService: Sendable {
     /// Every run with `status`, following pagination (up to 1000 runs). A
     /// partial answer would let a running job hide past the first page, so
     /// running out of pages throws instead of truncating.
+    /// Runs whose status is `status`. The `?status=` listing is complete but
+    /// served from an index that lagged by 20 s and more in live runs: a run
+    /// whose 3 s job was assigned, ran and finished never appeared under
+    /// `in_progress`, and reached `completed` about 20 s late. The newest
+    /// unfiltered page was current throughout, so it is merged in, its copy of
+    /// a run wins, and the status is checked here.
     func runs(status: String) async throws -> [GitHubRun] {
         let token = try await accessToken()
-        var runs: [GitHubRun] = []
+        var listed: [GitHubRun] = []
+        var complete = false
         for page in 1...10 {
             let response: GitHubRunsResponse = try await request(
                 path: "\(try repositoryPath())/actions/runs?status=\(status)&per_page=100&page=\(page)",
                 method: "GET", token: token
             )
-            runs += response.workflowRuns
-            if response.workflowRuns.count < 100 || runs.count >= response.totalCount {
-                return runs
+            listed += response.workflowRuns
+            if response.workflowRuns.count < 100 || listed.count >= response.totalCount {
+                complete = true
+                break
             }
         }
-        throw GitHubServiceError.invalidResponse
+        guard complete else { throw GitHubServiceError.invalidResponse }
+        let recent: GitHubRunsResponse = try await request(
+            path: "\(try repositoryPath())/actions/runs?per_page=100", method: "GET", token: token
+        )
+        var current: [Int: GitHubRun] = [:]
+        for run in recent.workflowRuns { current[run.id] = run }
+        var seen = Set<Int>()
+        var runs: [GitHubRun] = []
+        for run in recent.workflowRuns + listed where seen.insert(run.id).inserted {
+            let latest = current[run.id] ?? run
+            if latest.status == nil || latest.status == status { runs.append(latest) }
+        }
+        return runs
     }
 
     /// Counts for the Tier A preconditions (ADR 0001 §5.1). Organization

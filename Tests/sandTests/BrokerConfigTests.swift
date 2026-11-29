@@ -202,6 +202,22 @@ import Testing
         #expect(runs.last?.id == 101)
     }
 
+    /// Live acceptance: `?status=in_progress` never listed a run whose short job ran
+    /// and finished; the unfiltered listing was current. The fresh copy wins.
+    @Test func runsPreferTheUnfilteredListingOverTheLaggingStatusIndex() async throws {
+        let runJSON: @Sendable (Int, String) -> String = { id, status in #"{"id":\#(id),"run_attempt":1,"event":"push","status":"\#(status)","path":"p","head_branch":"main","head_sha":"a","repository":{"id":1}}"# }
+        let session = ScriptedSession { request in
+            if let reply = Self.base(request) { return reply }
+            if request.url!.query!.contains("status=in_progress") {
+                // Stale index: 1 has finished, 2 is missing.
+                return .init(200, #"{"total_count":2,"workflow_runs":[\#(runJSON(1, "in_progress")),\#(runJSON(3, "in_progress"))]}"#)
+            }
+            return .init(200, #"{"total_count":3,"workflow_runs":[\#(runJSON(2, "in_progress")),\#(runJSON(1, "completed")),\#(runJSON(4, "queued"))]}"#)
+        }
+        let runs = try await service(session).runs(status: "in_progress")
+        #expect(runs.map(\.id) == [2, 3])
+    }
+
     @Test func tierAFactsReadTheRepositorySettings() async throws {
         let session = ScriptedSession { request in
             if let reply = Self.base(request) { return reply }
