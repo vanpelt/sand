@@ -411,6 +411,14 @@ actor MockBrokerStore {
 
     func release(deviceId: String, allocationId: String, request: ReleaseRequest) async throws -> ReleaseResult {
         guard var record = allocations[allocationId], record.deviceId == deviceId else { throw BrokerAPIError.notFound() }
+        // A runner that was never sent to admission must not have run a job.
+        // A job finishing inside the verifier's deadline (hook skipped by a
+        // tampered image, R3) is otherwise only visible here, after the fact.
+        if record.decision == nil, record.admittedJob == nil, record.state != .closed, record.state != .cleaning {
+            await checkUnadmittedJob(allocationId)
+            guard let refreshed = allocations[allocationId] else { throw BrokerAPIError.notFound() }
+            record = refreshed
+        }
         if record.state != .closed && record.state != .cleaning {
             record.state = .cleaning
             allocations[allocationId] = record
@@ -561,6 +569,48 @@ actor MockBrokerStore {
                   job: AdmissionJob(id: found.id, runId: found.runId, runAttempt: found.runAttempt))
         }
         allocations[allocationId] = current
+    }
+
+    /// Looks for a job our runner ran without an admission decision. Bounded
+    /// to runs updated since the allocation was created; a run with no
+    /// `updated_at` is checked anyway. A hit is a policy violation: audited
+    /// at error and counted toward the device's denial circuit breaker.
+    private func checkUnadmittedJob(_ allocationId: String) async {
+        guard let record = allocations[allocationId] else { return }
+        let runnerId = record.allocation.runner.id
+        var found = record.observedJob
+        if found == nil {
+            let since = record.allocation.createdAt.addingTimeInterval(-5)
+            let iso = ISO8601DateFormatter()
+            do {
+                var candidates: [GitHubRun] = []
+                for status in ["in_progress", "completed"] {
+                    let runs = try await withGitHubTimeout { [github] in try await github.runs(status: status) }
+                    candidates += runs.filter { run in
+                        guard let text = run.updatedAt, let updated = iso.date(from: text) else { return true }
+                        return updated >= since
+                    }
+                }
+                var seen = Set<Int>()
+                for run in candidates where seen.insert(run.id).inserted {
+                    let attempt = run.runAttempt ?? 1
+                    let jobs = try await withGitHubTimeout { [github] in try await github.attemptJobs(runId: run.id, attempt: attempt) }
+                    if let job = jobs.first(where: { $0.runnerId == runnerId }) {
+                        found = JobRef(id: job.id, runId: job.runId, runAttempt: job.runAttempt ?? attempt, status: job.status, observedAt: now())
+                        break
+                    }
+                }
+            } catch {
+                audit("assignment.unverified", level: .warning, deviceId: record.deviceId, allocation: record.allocation,
+                      fields: ["detail": "could not check for a job run without admission"])
+                return
+            }
+        }
+        guard let job = found else { return }
+        audit("assignment.unadmitted", level: .error, deviceId: record.deviceId, allocation: record.allocation,
+              job: AdmissionJob(id: job.id, runId: job.runId, runAttempt: job.runAttempt),
+              fields: ["detail": "runner ran a job that was never admitted (hook bypassed?)", "job_status": job.status ?? ""])
+        recordDenial(record.deviceId)
     }
 
     // MARK: - Device-sent audit

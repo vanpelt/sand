@@ -578,3 +578,58 @@ struct BrokerHarness {
         }
     }
 }
+
+/// A runner released without ever asking for admission must not have run a
+/// job. Live: a hookless runner finished a 2 s job before the verifier's
+/// deadline and was released as `unused` with no violation recorded.
+@Suite struct MockBrokerUnadmittedJobTests {
+    @Test func releaseAfterAJobThatSkippedAdmissionIsAViolation() async throws {
+        let h = BrokerHarness()
+        let allocation = try await h.assigned(jobs: [[Spike.job(status: "completed", runnerId: nil, runnerName: nil)]])
+        // Replace with a completed job on our runner (the hook never ran, so no admit call).
+        h.github.set { $0.jobs["\(Spike.runId)/1"] = [[Spike.job(status: "completed", runnerId: allocation.runner.id, runnerName: allocation.runner.name)]] }
+        _ = try await h.store.release(deviceId: "dev-laptop", allocationId: allocation.allocationId, request: .init(reason: .unused))
+        let event = h.audit.events.first { $0.type == "assignment.unadmitted" }
+        #expect(event != nil)
+        #expect(event?.level == .error)
+        #expect(event?.jobId == Spike.jobId)
+    }
+
+    @Test func unusedRunnerWithNoJobIsNotAViolation() async throws {
+        let h = BrokerHarness()
+        let (_, allocation) = try await h.allocate()
+        _ = try await h.store.release(deviceId: "dev-laptop", allocationId: allocation.allocationId, request: .init(reason: .unused))
+        #expect(!h.audit.types.contains("assignment.unadmitted"))
+        #expect(!h.audit.types.contains("assignment.unverified"))
+    }
+
+    @Test func admittedJobIsNotReChecked() async throws {
+        let h = BrokerHarness()
+        let allocation = try await h.assigned()
+        let decision = try await h.store.admit(deviceId: "dev-laptop", allocationId: allocation.allocationId, request: h.admission(allocation))
+        #expect(decision.decision == .allow)
+        _ = try await h.store.release(deviceId: "dev-laptop", allocationId: allocation.allocationId, request: .init(reason: .completed))
+        #expect(!h.audit.types.contains("assignment.unadmitted"))
+    }
+
+    @Test func runsUpdatedBeforeTheAllocationAreSkipped() async throws {
+        let h = BrokerHarness()
+        let (_, allocation) = try await h.allocate()
+        var old = Spike.run(status: "completed")
+        old.updatedAt = "2000-01-01T00:00:00Z"
+        h.github.set {
+            $0.inProgressRuns = [old]
+            $0.jobs["\(old.id)/1"] = [[Spike.job(status: "completed", runnerId: allocation.runner.id, runnerName: allocation.runner.name)]]
+        }
+        _ = try await h.store.release(deviceId: "dev-laptop", allocationId: allocation.allocationId, request: .init(reason: .unused))
+        #expect(!h.audit.types.contains("assignment.unadmitted"))
+    }
+
+    @Test func lookupFailureIsAuditedAsUnverified() async throws {
+        let h = BrokerHarness()
+        let (_, allocation) = try await h.allocate()
+        h.github.set { $0.failRuns = true }
+        _ = try await h.store.release(deviceId: "dev-laptop", allocationId: allocation.allocationId, request: .init(reason: .unused))
+        #expect(h.audit.types.contains("assignment.unverified"))
+    }
+}

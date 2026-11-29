@@ -348,6 +348,8 @@ struct GitHubRun: Codable, Sendable, Equatable {
     var actor: GitHubActor?
     var triggeringActor: GitHubActor?
     var referencedWorkflows: [ReferencedWorkflow]?
+    /// ISO 8601, as GitHub sends it. Used to bound after-the-fact job lookups.
+    var updatedAt: String?
 }
 
 struct GitHubRunsResponse: Codable, Sendable {

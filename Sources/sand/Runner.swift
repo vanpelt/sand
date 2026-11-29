@@ -728,7 +728,8 @@ struct Runner: Sendable {
         } catch {
             await teardown()
             await stopHealthCheck()
-            await shutdownCoordinator.cleanup(reason: "admission relay setup failed")
+            logger.error("admission relay setup failed: \(error)")
+            await shutdownCoordinator.cleanup(reason: "admission relay setup failed: \(error)")
             throw error
         }
         let commands: [GuestCommand]
