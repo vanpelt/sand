@@ -161,7 +161,7 @@ Therefore, **no enterprise automatic execution until we demonstrate an effective
 
 #### Evidence summary (job-admission spike, November 2026)
 
-Full record: `docs/adr/0001-job-admission.md` and `docs/broker-api.md` on branch `feature/job-admission` (stacked on the egress-isolation PR). Status: **Proposed**; live acceptance tests still outstanding.
+Full record: `docs/adr/0001-job-admission.md` and `docs/broker-api.md` on branch `feature/job-admission` (stacked on the egress-isolation PR). Status: **Proposed**; live acceptance run on 2026-11-28 (PR #6, ADR E12).
 
 - **The limitation is real (live).** A runner with an extra unique label was handed a generic-label decoy job in one of three cycles; there is no FIFO or specificity preference. The JIT config API takes no job id. A job a runner acquires cannot be returned to the queue; rejecting it consumes it.
 - **A stock-runner gate exists, but only one shape of it is fail-closed (live + runner source).** A `job-started` hook that *exits non-zero* fails open: a remote action's `pre:`, an `always()` step and `post:` still ran. A hook that *blocks* while the host destroys the VM stopped everything: no checkout, `pre:`, step or `always()` step ran, and no step log was uploaded. The runner gives the hook step the condition `always()`, so cancelling the job does not stop it early.
@@ -169,7 +169,13 @@ Full record: `docs/adr/0001-job-admission.md` and `docs/broker-api.md` on branch
 - **The binding is GitHub's own view, not the hook's claims.** REST shows our `runner_id` on the job 1–2 s before the hook starts. The broker admits only the unique `in_progress` job held by the allocation's `runner_id`, with actor *and* triggering actor equal to the owner's immutable id (from the attempt endpoint), allowlisted event/workflow/ref, no fork head and no reusable workflows. Hints from the guest are lookup keys only.
 - **What it does not prevent (residual risks).** The job message (secrets, `GITHUB_TOKEN`) is in guest memory before the gate (so Tier A only, and the broker now refuses allocations unless the repo has no secrets or environments, a read-only default token and fork-PR approval for all outside contributors); a misrouted job is consumed (denial of service, bounded by a circuit breaker); a tampered golden image can skip the hook (a host verifier kills it within about 65 s, including when the broker's GitHub view goes stale, and probes the guest for an unadmitted `Runner.Worker`); owner-*triggered* is not owner-*authored* (an owner merging a collaborator's PR admits that code); the JIT config stays in the guest runner's initial environment.
 - **Review hardening (2026-11-28).** An adversarial review found no way for a broker-denied job to run workflow code on the main path, and the follow-ups are fixed: verifier freshness and a GitHub-independent guest probe, secrets moved off process arguments onto SSH stdin (verified in a real VM: absent from host and guest `ps`), an authenticated-first relay that local processes cannot use to kill the VM, nested timeouts, enforced Tier A preconditions, an explicit opt-in for the plain-http development broker.
-- **Not yet shown live:** the full acceptance suite (decoy denied before steps, target admitted, race, re-run, broker down at hook time, hook missing). The local mock broker needs a one-time macOS Keychain approval for the App key, which only the owner can give; a first attempt showed that a broker hanging during allocation fails closed (no runner registered, VM deleted).
+- **Shown live (2026-11-28, PR #6):**
+  - an allowlisted owner job was admitted in about 4 s;
+  - a decoy and a stale job from another branch were denied, and their VMs destroyed before any `pre:`, normal or `always()` step ran;
+  - the decoy/target race was served correctly;
+  - an owner re-run was allowed, and the same re-run with the device owner changed was denied;
+  - a broker down at hook time failed closed.
+- **Still open:** a runner with the hook removed ran a 2 s job to completion before the 60 s verifier deadline. The broker now records this after the fact (`assignment.unadmitted`), but preventing it needs signed images or a patched runner (ADR R3).
 
 **Answer so far:** pre-execution enforcement is achievable with the stock runner for **Tier A** (no secrets) using broker-issued JIT runners plus a blocking, host-enforced job-started gate. Tier B (any secrets) needs a pre-dispatch gate before the job message reaches the Worker, i.e. a patched runner (ADR 0001 §8), or external OIDC-brokered secrets.
 
@@ -298,7 +304,7 @@ Do not call the network design secure because unit tests pass. Run **live positi
 
 - [x] Softnet and Tart preflight before VM boot; no shared-network fallback (#5; exit 78).
 - [x] Test host SSH provisioning separately from guest outbound access (inbound host SSH rule only; egress via tunnel).
-- [ ] Demonstrate allowed GitHub checkout/artifacts/package requests via approved proxy. *Partial:* checkout, API, codeload and objects verified. A full Actions job via a registered runner is not yet run under the new default.
+- [ ] Demonstrate allowed GitHub checkout/artifacts/package requests via approved proxy. *Partial:* checkout, API, codeload and objects verified. A full Actions job via a registered runner ran under the new default (run 46104150506) and under broker mode (PR #6).
 - [x] Demonstrate denied host/LAN/VPN/BlastShield/corporate and arbitrary Internet access, including IPv6, DNS and UDP (strict in-guest verifier, routed probes). *Peer-VM isolation:* observed but not guaranteed under hostOnly.
 - [ ] Demonstrate fail-closed behavior on Softnet/proxy crash and interface changes. *Partial:* Softnet death, tart failure and tunnel loss mid-job verified. Interface/VPN changes untested.
 - [ ] Capture signed/retained evidence: test commands, host posture, packet traces and expected outcomes. *Partial:* commands and audit JSONL captured; no packet traces or signed retention yet.
