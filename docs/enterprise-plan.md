@@ -175,7 +175,7 @@ Full record: `docs/adr/0001-job-admission.md` and `docs/broker-api.md` on branch
   - the decoy/target race was served correctly;
   - an owner re-run was allowed, and the same re-run with the device owner changed was denied;
   - a broker down at hook time failed closed.
-- **Still open:** a runner with the hook removed ran a 2 s job to completion before the 60 s verifier deadline. The broker now records this after the fact (`assignment.unadmitted`), but preventing it needs signed images or a patched runner (ADR R3).
+- **Still open:** a runner with the hook removed ran a 2 s job to completion before the 60 s verifier deadline. The broker now records this after the fact (`assignment.unadmitted`; caught in 2 of 2 live retests on 2026-11-29, once GitHub's lagging `?status=` run listings were worked around, ADR E13), but preventing it needs signed images or a patched runner (ADR R3).
 
 **Answer so far:** pre-execution enforcement is achievable with the stock runner for **Tier A** (no secrets) using broker-issued JIT runners plus a blocking, host-enforced job-started gate. Tier B (any secrets) needs a pre-dispatch gate before the job message reaches the Worker, i.e. a patched runner (ADR 0001 §8), or external OIDC-brokered secrets.
 
